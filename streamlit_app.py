@@ -1926,8 +1926,7 @@ def build_project_score_table(submissions: pd.DataFrame, scores: pd.DataFrame) -
     columns = [
         "Member / Team",
         "Submitter",
-        "Automatic Correctness Score /100",
-        "Correct Answer Comparison",
+        "AI Semantic Score /100",
         "Reviews Completed",
         "Total Score",
         "Avg Score /20",
@@ -1943,8 +1942,6 @@ def build_project_score_table(submissions: pd.DataFrame, scores: pd.DataFrame) -
             "project_name",
             "submitter_name",
             "ai_score",
-            "correctness_score",
-            "correctness_summary",
         ]
         if column in submissions.columns
     ]
@@ -1980,15 +1977,10 @@ def build_project_score_table(submissions: pd.DataFrame, scores: pd.DataFrame) -
     projects["Reviews Completed"] = pd.to_numeric(projects.get("Reviews Completed"), errors="coerce").fillna(0).astype(int)
     projects["Total Score"] = pd.to_numeric(projects.get("Total Score"), errors="coerce")
     projects["Avg Score /20"] = pd.to_numeric(projects.get("Avg Score /20"), errors="coerce")
-    projects["Automatic Correctness Score /100"] = (
-        pd.to_numeric(projects["correctness_score"], errors="coerce")
-        if "correctness_score" in projects.columns
+    projects["AI Semantic Score /100"] = (
+        pd.to_numeric(projects["ai_score"], errors="coerce")
+        if "ai_score" in projects.columns
         else np.nan
-    )
-    projects["Correct Answer Comparison"] = (
-        projects["correctness_summary"].fillna("Not calculated")
-        if "correctness_summary" in projects.columns
-        else "Not calculated"
     )
     projects["Member / Team"] = projects.get("project_name", pd.Series(dtype=str)).fillna("Untitled project")
     projects["Submitter"] = projects.get("submitter_name", pd.Series(dtype=str)).fillna("Unknown submitter")
@@ -3198,8 +3190,8 @@ def render_admin_dashboard(judge_email: str) -> None:
                     st.subheader(f"#{index} {row['Member / Team']}")
                     st.metric("Avg Score /20", format_optional_number(row["Avg Score /20"]))
                     st.metric(
-                        "Correctness /100",
-                        format_optional_number(row["Automatic Correctness Score /100"]),
+                        "AI Semantic /100",
+                        format_optional_number(row["AI Semantic Score /100"]),
                     )
                     st.caption(
                         f"Total {format_optional_number(row['Total Score'])} across "
@@ -3214,18 +3206,15 @@ def render_admin_dashboard(judge_email: str) -> None:
     if project_scores.empty:
         st.caption("No submissions available yet.")
     else:
-        ranking = project_scores[["Member / Team", "Submitter", "Avg Score /20", "Reviews Completed"]].copy()
+        ranking = project_scores[
+            ["Member / Team", "Submitter", "Avg Score /20", "AI Semantic Score /100", "Reviews Completed"]
+        ].copy()
         ranking["Judge Score /100"] = (
             pd.to_numeric(ranking["Avg Score /20"], errors="coerce") / PIH_SCORE_MAX * 100.0
         ).round(1)
-
-        if not submissions.empty and "project_name" in submissions.columns and "ai_score" in submissions.columns:
-            ai_by_project = submissions.drop_duplicates("project_name").set_index("project_name")["ai_score"]
-            ranking["AI Semantic Score /100"] = pd.to_numeric(
-                ranking["Member / Team"].map(ai_by_project), errors="coerce"
-            ).round(1)
-        else:
-            ranking["AI Semantic Score /100"] = np.nan
+        ranking["AI Semantic Score /100"] = pd.to_numeric(
+            ranking["AI Semantic Score /100"], errors="coerce"
+        ).round(1)
 
         ranking["Final Score /100"] = (
             0.6 * ranking["Judge Score /100"].fillna(0.0)
@@ -3255,8 +3244,8 @@ def render_admin_dashboard(judge_email: str) -> None:
     st.markdown('<div class="section-header">Member / Team Scoreboard</div>', unsafe_allow_html=True)
     project_display = project_scores.copy()
     if not project_display.empty:
-        project_display["Automatic Correctness Score /100"] = pd.to_numeric(
-            project_display["Automatic Correctness Score /100"],
+        project_display["AI Semantic Score /100"] = pd.to_numeric(
+            project_display["AI Semantic Score /100"],
             errors="coerce",
         ).round(1)
         project_display["Total Score"] = pd.to_numeric(project_display["Total Score"], errors="coerce").round(1)
@@ -3789,8 +3778,8 @@ def render_submission_quality_dashboard(judge_email: str) -> None:
                     with st.container(border=True):
                         st.subheader(f"#{index} {row['Member / Team']}")
                         st.metric(
-                            "Correctness /100",
-                            format_optional_number(row["Automatic Correctness Score /100"]),
+                            "AI Semantic /100",
+                            format_optional_number(row["AI Semantic Score /100"]),
                         )
                         st.metric("Avg Judge /20", format_optional_number(row["Avg Score /20"]))
                         st.caption(f"{int(row['Reviews Completed'])} completed review(s)")
@@ -3799,8 +3788,8 @@ def render_submission_quality_dashboard(judge_email: str) -> None:
         st.markdown('<div class="section-header">Member / Team Scoreboard</div>', unsafe_allow_html=True)
         project_display = project_scores.copy()
         if not project_display.empty:
-            project_display["Automatic Correctness Score /100"] = pd.to_numeric(
-                project_display["Automatic Correctness Score /100"],
+            project_display["AI Semantic Score /100"] = pd.to_numeric(
+                project_display["AI Semantic Score /100"],
                 errors="coerce",
             ).round(1)
             project_display["Total Score"] = pd.to_numeric(project_display["Total Score"], errors="coerce").round(1)
