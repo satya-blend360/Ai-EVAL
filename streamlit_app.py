@@ -3178,26 +3178,6 @@ def render_admin_dashboard(judge_email: str) -> None:
     kpi_cols[3].metric("Judges Complete", f"{judges_complete}/{total_judges}")
     kpi_cols[4].metric("Avg Score /20", format_optional_number(avg_score))
 
-    st.markdown('<div class="section-header">Top 3 Members / Teams</div>', unsafe_allow_html=True)
-    top_projects = project_scores[project_scores["Reviews Completed"] > 0].head(3) if not project_scores.empty else project_scores
-    if top_projects.empty:
-        st.caption("No scored submissions yet.")
-    else:
-        top_cols = st.columns(len(top_projects))
-        for index, (_, row) in enumerate(top_projects.iterrows(), start=1):
-            with top_cols[index - 1]:
-                with st.container(border=True):
-                    st.subheader(f"#{index} {row['Member / Team']}")
-                    st.metric("Avg Score /20", format_optional_number(row["Avg Score /20"]))
-                    st.metric(
-                        "AI Semantic /100",
-                        format_optional_number(row["AI Semantic Score /100"]),
-                    )
-                    st.caption(
-                        f"Total {format_optional_number(row['Total Score'])} across "
-                        f"{int(row['Reviews Completed'])} review(s)"
-                    )
-
     st.markdown('<div class="section-header">Final Rankings — 60% Judges + 40% AI Semantic Score</div>', unsafe_allow_html=True)
     st.caption(
         "Final Score = 60% × average judge score (scaled to 100) + 40% × AI semantic correctness score. "
@@ -3766,23 +3746,6 @@ def render_submission_quality_dashboard(judge_email: str) -> None:
                         plot_bgcolor="rgba(0,0,0,0)",
                     )
                     st.plotly_chart(fig_trend, use_container_width=True)
-
-        st.markdown('<div class="section-header">Top 3 Members / Teams</div>', unsafe_allow_html=True)
-        top_projects = project_scores[project_scores["Reviews Completed"] > 0].head(3) if not project_scores.empty else project_scores
-        if top_projects.empty:
-            st.caption("No scored submissions yet.")
-        else:
-            top_cols = st.columns(len(top_projects))
-            for index, (_, row) in enumerate(top_projects.iterrows(), start=1):
-                with top_cols[index - 1]:
-                    with st.container(border=True):
-                        st.subheader(f"#{index} {row['Member / Team']}")
-                        st.metric(
-                            "AI Semantic /100",
-                            format_optional_number(row["AI Semantic Score /100"]),
-                        )
-                        st.metric("Avg Judge /20", format_optional_number(row["Avg Score /20"]))
-                        st.caption(f"{int(row['Reviews Completed'])} completed review(s)")
 
     with tab_details:
         st.markdown('<div class="section-header">Member / Team Scoreboard</div>', unsafe_allow_html=True)
