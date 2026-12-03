@@ -409,6 +409,8 @@ def is_company_email(email: str) -> bool:
 
 def is_admin_email(email: str) -> bool:
     """Check if email is registered as an admin (from JUDGE_CREDENTIALS env var)."""
+    if not db_configured() and email.strip().lower() == ADMIN_JUDGE_EMAIL.lower():
+        return True  # demo: the admin entry works even when no secrets are set (e.g. Streamlit Cloud)
     admin_creds = load_admin_credentials()
     return email.strip().lower() in admin_creds
 
