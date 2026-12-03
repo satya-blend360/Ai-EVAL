@@ -3008,6 +3008,83 @@ def render_public_submission() -> None:
     st.balloons()
 
 
+DEMO_DATA_PATH = Path(APP_ROOT) / "docs" / "demo_data.json"
+
+
+def seed_demo_data() -> None:
+    """Load fictional judges, teams, allocations and scores into this browser session.
+
+    Only runs in no-database mode. The data is fake and exists so the demo looks populated.
+    """
+    if db_configured() or st.session_state.get("demo_data_loaded") or not DEMO_DATA_PATH.exists():
+        return
+    try:
+        demo = json.loads(DEMO_DATA_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return
+
+    st.session_state.setdefault("local_judges", []).extend(
+        {"judge_email": j["judge_email"].lower(), "password": j["password"]} for j in demo.get("judges", [])
+    )
+    st.session_state.setdefault("local_judge_allocations", []).extend(
+        {"judge_email": a["judge_email"].lower(), "submission_id": a["submission_id"]}
+        for a in demo.get("allocations", [])
+    )
+    scores = st.session_state.setdefault("local_judge_scores", {})
+    for s in demo.get("scores", []):
+        email = s["judge_email"].lower()
+        scores[f"{s['submission_id']}:{email}"] = {**s, "judge_email": email}
+    st.session_state.setdefault("local_extra_submissions", []).extend(demo.get("submissions", []))
+
+    logins = st.session_state.setdefault("local_judge_logins", {})
+    for entry in demo.get("logins", []):
+        email = entry["judge_email"].lower()
+        logins[email] = {**entry, "judge_email": email}
+
+    # Pre-fill the AI correctness cache so the demo never calls a live LLM.
+    # Grades come from comparing each demo answer with the answer key.
+    cache = st.session_state.setdefault("semantic_correctness_cache", {})
+    key = {str(item["question_number"]): item for item in load_correct_answer_key()}
+    for sub in demo.get("submissions", []):
+        submission_json = sub.get("submission_json", "")
+        if not submission_json:
+            continue
+        details = []
+        for answer in json.loads(submission_json).get("answers", []):
+            expected = key.get(str(answer["question_number"]), {})
+            correct_text = expected.get("answer", "")
+            submitted = answer.get("answer", "")
+            if submitted == correct_text:
+                score, verdict = 100.0, "Correct"
+                reasoning = "The submitted answer matches the key."
+            elif submitted and not submitted.startswith("Not confirmed"):
+                score, verdict = 50.0, "Partially correct"
+                reasoning = "The answer captures part of the key but omits details."
+            else:
+                score, verdict = 0.0, "Incorrect"
+                reasoning = "The answer was not supported by the materials."
+            details.append({
+                "question_number": answer["question_number"],
+                "question": answer.get("question", ""),
+                "submitted_answer": submitted,
+                "correct_answer": correct_text,
+                "score": score,
+                "verdict": verdict,
+                "reasoning": reasoning,
+            })
+        overall = round(sum(d["score"] for d in details) / len(details), 1) if details else 0.0
+        correct = sum(1 for d in details if d["verdict"] == "Correct")
+        partial = sum(1 for d in details if d["verdict"] == "Partially correct")
+        result = {
+            "score": overall,
+            "summary": f"Graded {len(details)} answers by meaning: {correct} fully correct, {partial} partially correct.",
+            "details": details,
+        }
+        cache[f"{sub['submission_id']}:{len(submission_json)}:{hash(submission_json)}"] = result
+
+    st.session_state["demo_data_loaded"] = True
+
+
 def render_login() -> None:
     st.markdown('<div class="main-title">Judge Portal</div>', unsafe_allow_html=True)
     st.markdown(
@@ -4108,6 +4185,8 @@ requested_page = str(st.query_params.get("page", "judge")).lower()
 # Redirect old submission page to judge portal
 if requested_page == "submit":
     requested_page = "judge"
+
+seed_demo_data()
 
 if not st.session_state.get("judge_logged_in"):
     render_login()
