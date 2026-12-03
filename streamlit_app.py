@@ -2656,8 +2656,11 @@ def render_semantic_correctness_section(
 
     if is_admin_email(judge_email):
         if st.button("Refresh AI Grading", key=f"ai_regrade_{context}_{cache_key}"):
-            cache.pop(cache_key, None)
-            st.rerun()
+            if db_configured():
+                cache.pop(cache_key, None)
+                st.rerun()
+            else:
+                st.info("Demo: AI grading is pre-computed. No live model is called.")
 
 
 @st.dialog("AI Evaluation Metrics", width="large")
@@ -3177,7 +3180,10 @@ def render_admin_dashboard(judge_email: str) -> None:
         st.rerun()
 
     if st.sidebar.button("⚡ Batch Compute All AI Scores", use_container_width=True):
-        st.session_state["start_batch_ai_compute"] = True
+        if db_configured():
+            st.session_state["start_batch_ai_compute"] = True
+        else:
+            st.sidebar.info("Demo: AI scores are pre-computed. No live model is called.")
 
     auto_refresh = st.sidebar.toggle("Auto-refresh admin", value=False)
     if auto_refresh:
@@ -3348,9 +3354,12 @@ def render_admin_dashboard(judge_email: str) -> None:
 
                     with col2:
                         if st.button("Refresh AI Score", key="admin_refresh_ai_score", use_container_width=True):
-                            st.session_state.setdefault("semantic_correctness_cache", {}).clear()
-                            st.success("Cache cleared. Score will be recalculated on refresh.")
-                            st.rerun()
+                            if db_configured():
+                                st.session_state.setdefault("semantic_correctness_cache", {}).clear()
+                                st.success("Cache cleared. Score will be recalculated on refresh.")
+                                st.rerun()
+                            else:
+                                st.info("Demo: AI scores are pre-computed. No live model is called.")
 
                     st.markdown("---")
                     st.markdown("#### AI Semantic Correctness Evaluation")
@@ -4188,9 +4197,46 @@ if requested_page == "submit":
 
 seed_demo_data()
 
+
+def render_demo_banner() -> None:
+    st.markdown(
+        '<div style="background:#fff3cd;color:#664d03;border:1px solid #ffe69c;border-radius:8px;'
+        'padding:8px 14px;margin-bottom:12px;font-weight:600;">'
+        'DEMO &middot; fictional judges, teams and scores &middot; no login required &middot; '
+        'changes reset when the app restarts</div>',
+        unsafe_allow_html=True,
+    )
+
+
+DEMO_IDENTITIES = {
+    "Admin dashboard (full access)": ADMIN_JUDGE_EMAIL,
+    "Judge 1 (Priya Demo)": "demo.judge1@blend360.com",
+    "Judge 2 (Marcus Demo)": "demo.judge2@blend360.com",
+    "Judge 3 (Elena Demo)": "demo.judge3@blend360.com",
+    "Judge 4 (Daniel Demo)": "demo.judge4@blend360.com",
+}
+
+
+def render_demo_entry() -> None:
+    """No-password entry for the demo: pick who you are and go in."""
+    st.markdown('<div class="main-title">Judge Portal</div>', unsafe_allow_html=True)
+    render_demo_banner()
+    choice = st.selectbox("Continue as", list(DEMO_IDENTITIES.keys()), key="demo_identity")
+    if st.button("Enter demo", type="primary", use_container_width=True):
+        st.session_state["judge_email"] = DEMO_IDENTITIES[choice]
+        st.session_state["judge_logged_in"] = True
+        st.rerun()
+
+
 if not st.session_state.get("judge_logged_in"):
-    render_login()
+    if db_configured():
+        render_login()
+    else:
+        render_demo_entry()
     st.stop()
+
+if not db_configured():
+    render_demo_banner()
 
 judge_email = st.session_state["judge_email"]
 
