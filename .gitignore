@@ -45,3 +45,6 @@ node_modules/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local SQLite database (DB_BACKEND=sqlite)
+local_data/

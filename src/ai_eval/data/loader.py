@@ -4,7 +4,7 @@ from typing import Dict, List, Any, Optional
 from ai_eval.utils.logger import logger
 from ai_eval.config import ROOT_DIR
 
-DEFAULT_DATA_PATH = ROOT_DIR / "test_data.json"
+DEFAULT_DATA_PATH = ROOT_DIR / "docs" / "test_data.json"
 
 def load_evaluation_data(file_path: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
     """Loads evaluation test cases from a JSON file."""

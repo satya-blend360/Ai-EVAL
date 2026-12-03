@@ -333,8 +333,8 @@ def safe_identifier(value: str, default: str) -> str:
 DB_CATALOG = safe_identifier(DB_CATALOG, "sandbox")
 DB_SCHEMA = safe_identifier(DB_SCHEMA, "ai_eval_judge_portal")
 DB_PREFIX = f"{DB_CATALOG}.{DB_SCHEMA}"
-JUDGE_READY_QUESTIONS_PATH = Path(APP_ROOT) / "judge_ready_evaluation_questions.md"
-PIH_HACKATHON_DOC_PATH = Path(APP_ROOT) / "pih_hackathon_design_qa_extracted.md"
+JUDGE_READY_QUESTIONS_PATH = Path(APP_ROOT) / "docs" / "judge_ready_evaluation_questions.md"
+PIH_HACKATHON_DOC_PATH = Path(APP_ROOT) / "docs" / "pih_hackathon_design_qa_extracted.md"
 
 PIH_SCORE_LEVEL_NAMES = {1: "Underachieving", 2: "Average", 3: "Proficient", 4: "Exceptional"}
 
@@ -453,7 +453,14 @@ def combine_description_with_source_link(description: str, source_code_url: str)
     return "\n\n".join(parts)
 
 
+def use_local_sqlite() -> bool:
+    """True when DB_BACKEND=sqlite: data is stored in a local SQLite file, not Databricks."""
+    return get_secret("DB_BACKEND", "databricks").strip().lower() == "sqlite"
+
+
 def db_configured() -> bool:
+    if use_local_sqlite():
+        return True
     return all(
         [
             get_secret("DATABRICKS_SERVER_HOSTNAME"),
@@ -547,6 +554,8 @@ def databricks_query_warehouse_targets() -> List[Dict[str, str]]:
 
 
 def warehouse_api_configured() -> bool:
+    if use_local_sqlite():
+        return False
     return all(
         [
             databricks_host_url(),
@@ -606,6 +615,10 @@ def start_warehouse(warehouse_id: str = "") -> None:
 def render_starter_warehouse_sidebar() -> None:
     st.sidebar.markdown("---")
     st.sidebar.markdown("### Starter Warehouse")
+
+    if use_local_sqlite():
+        st.sidebar.caption("Using local SQLite database (`local_data/pih_local.db`).")
+        return
 
     if not warehouse_api_configured():
         st.sidebar.caption("Warehouse status unavailable. Configure `DATABRICKS_WAREHOUSE_ID` or a warehouse `DATABRICKS_HTTP_PATH`.")
@@ -730,6 +743,10 @@ def _execute_on_connection(connection, query: str, parameters: Optional[Dict[str
 
 
 def run_db_query(query: str, parameters: Optional[Dict[str, Any]] = None, fetch: bool = False):
+    if use_local_sqlite():
+        from local_db import run_query as run_local_query
+
+        return run_local_query(query, parameters, fetch=fetch)
     if not db_configured():
         raise RuntimeError("Databricks secrets are not configured.")
     try:
@@ -2836,7 +2853,7 @@ def render_public_submission() -> None:
         st.warning("Databricks secrets are not configured. Submissions are only kept in this Streamlit session.")
 
     st.caption("Fields marked * are required.")
-    participant_template_path = Path(APP_ROOT) / "participant_submission_template.json"
+    participant_template_path = Path(APP_ROOT) / "docs" / "participant_submission_template.json"
     if participant_template_path.exists():
         st.download_button(
             "Download answer JSON template",

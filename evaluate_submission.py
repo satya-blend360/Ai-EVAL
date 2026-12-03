@@ -71,7 +71,7 @@ def run_live_evaluation(base_url: str, member_name: str = None):
     sales_case = data.get("sales_brief_cases", [None])[0]
     
     if not (ext_case and ret_case and rag_case and sales_case):
-        raise ValueError("Standard test dataset is missing cases. Make sure test_data.json is populated.")
+        raise ValueError("Standard test dataset is missing cases. Make sure docs/test_data.json is populated.")
         
     user_perf = {
         "latency_ms": 0.0,
