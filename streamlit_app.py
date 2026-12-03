@@ -2593,6 +2593,89 @@ def render_submission_json(submission_json: str) -> None:
     )
 
 
+def render_ai_showcase(row: Any, context: str) -> None:
+    """Demo only: a staged AI evaluation run with a pre-computed result."""
+    if db_configured():
+        return
+    raw = row.get("ai_eval_json") if hasattr(row, "get") else None
+    if not raw:
+        return
+    try:
+        result = json.loads(raw)
+    except Exception:
+        return
+
+    sid = str(row.get("submission_id") or "")
+    done_key = f"ai_showcase_done_{context}_{sid}"
+    st.markdown('<div class="section-header">AI Evaluation</div>', unsafe_allow_html=True)
+    st.caption("Demo: the run below replays a pre-computed result. No live model is called.")
+    if st.button("✨ Run AI evaluation", key=f"ai_showcase_run_{context}_{sid}", type="primary", use_container_width=True):
+        steps = [
+            "Reading the submitted answers",
+            "Matching each answer against the source pack",
+            "Grading meaning with Claude Sonnet",
+            "Checking claims for unsupported statements",
+            "Drafting rubric marks and judge notes",
+        ]
+        with st.status("Running AI evaluation…", expanded=True) as status:
+            for step in steps:
+                st.write(f"✓ {step}")
+                time.sleep(0.6)
+            status.update(label="AI evaluation complete", state="complete", expanded=False)
+        st.session_state[done_key] = True
+
+    if not st.session_state.get(done_key):
+        return
+
+    st.markdown("**Scorecard**")
+    for item in result.get("criteria", []):
+        score = int(item.get("score", 0))
+        st.caption(f"{item.get('name')} · {score}/100")
+        st.progress(max(0, min(100, score)) / 100)
+
+    claims = result.get("claims", [])
+    verdict_label = {
+        "Supported": "✅ Supported",
+        "Partially supported": "🟡 Partially supported",
+        "Not in source": "❌ Not in source",
+    }
+    if claims:
+        st.markdown("**Claim check**")
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Q#": c.get("q"),
+                        "Verdict": verdict_label.get(c.get("verdict"), c.get("verdict")),
+                        "Submitted answer": c.get("submitted"),
+                        "Source evidence": c.get("evidence"),
+                    }
+                    for c in claims
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    marks = result.get("suggested_marks", {})
+    if marks:
+        st.markdown("**Suggested marks (for the judge to confirm)**")
+        labels = {
+            "accuracy": "Accuracy",
+            "completeness": "Completeness",
+            "presentation": "Presentation",
+            "business_impact": "Business impact",
+            "technical_quality": "Technical quality",
+        }
+        st.dataframe(
+            pd.DataFrame([{"Criterion": labels.get(k, k), "Suggested (1-4)": v} for k, v in marks.items()]),
+            use_container_width=True,
+            hide_index=True,
+        )
+    if result.get("suggested_comment"):
+        st.info(f"AI note: {result['suggested_comment']}")
+
+
 def render_correctness_assessment(
     submission_json: str,
     stored_summary: str = "",
@@ -2837,8 +2920,6 @@ def render_public_submission() -> None:
         '<div class="sub-title">Submit your project details, video, JSON output, screenshots, and sales brief for judge review.</div>',
         unsafe_allow_html=True,
     )
-    if not db_configured():
-        st.warning("Databricks secrets are not configured. Submissions are only kept in this Streamlit session.")
 
     st.caption("Fields marked * are required.")
     participant_template_path = Path(APP_ROOT) / "docs" / "participant_submission_template.json"
@@ -3196,8 +3277,6 @@ def render_admin_dashboard(judge_email: str) -> None:
         except Exception:
             st.sidebar.caption("Auto-refresh package is unavailable in this environment.")
 
-    if not db_configured():
-        st.warning("Databricks secrets are not configured. Admin data is limited to this Streamlit session.")
 
     login_tracking_error = st.session_state.get("login_tracking_error")
     if login_tracking_error:
@@ -3371,6 +3450,7 @@ def render_admin_dashboard(judge_email: str) -> None:
                         context="admin",
                         judge_email=judge_email
                     )
+                    render_ai_showcase(selected_submission, context="admin")
         else:
             st.info("No submissions with JSON payloads available yet.")
     else:
@@ -3666,8 +3746,6 @@ def render_submission_quality_dashboard(judge_email: str) -> None:
         load_all_judge_scores.clear()
         st.rerun()
 
-    if not db_configured():
-        st.warning("Databricks secrets are not configured. Dashboard data is limited to this Streamlit session.")
 
     st.markdown('<div class="main-title">Project Intelligence Hub (PIH)</div>', unsafe_allow_html=True)
     st.markdown(
@@ -3942,8 +4020,6 @@ def render_judge_portal(judge_email: str) -> None:
 
     render_warehouse_wait_notice()
 
-    if not db_configured():
-        st.warning("Databricks secrets are not configured. Changes are kept only in this Streamlit session.")
 
     try:
         submissions = load_submissions()
@@ -3958,6 +4034,8 @@ def render_judge_portal(judge_email: str) -> None:
             submissions["submission_id"].astype(str).isin([str(sid) for sid in allocated_submission_ids])
         ]
         st.info(f"📋 You are assigned to {len(submissions)} project(s).")
+    elif not db_configured() and is_admin_email(judge_email):
+        st.info("📋 Admin preview: showing all demo projects.")
     else:
         st.warning("❌ No projects assigned to you. Please contact the admin to assign projects.")
         st.stop()
@@ -4135,6 +4213,8 @@ def render_judge_portal(judge_email: str) -> None:
                 submission_id=str(selected.get("submission_id") or ""),
             )
 
+        render_ai_showcase(selected, context="judge")
+
         st.markdown('<div class="section-header">Sales Brief / One-Pager</div>', unsafe_allow_html=True)
         render_sales_brief_upload(selected.get("screenshots_json") or "")
 
@@ -4204,8 +4284,7 @@ def render_demo_banner() -> None:
     st.markdown(
         '<div style="background:#fff3cd;color:#664d03;border:1px solid #ffe69c;border-radius:8px;'
         'padding:8px 14px;margin-bottom:12px;font-weight:600;">'
-        'DEMO &middot; fictional judges, teams and scores &middot; no login required &middot; '
-        'changes reset when the app restarts</div>',
+        'DEMO</div>',
         unsafe_allow_html=True,
     )
 
