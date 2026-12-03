@@ -1385,6 +1385,8 @@ def local_submissions() -> pd.DataFrame:
             "updated_at": "",
         },
     ]
+    if st.session_state.get("demo_data_loaded"):
+        rows = []  # demo mode shows only the fictional demo teams
     rows.extend(st.session_state.setdefault("local_extra_submissions", []))
     ai_results = st.session_state.setdefault("local_ai_results", {})
     for row in rows:
@@ -4208,13 +4210,19 @@ def render_demo_banner() -> None:
     )
 
 
-DEMO_IDENTITIES = {
-    "Admin dashboard (full access)": ADMIN_JUDGE_EMAIL,
-    "Judge 1 (Priya Demo)": "demo.judge1@blend360.com",
-    "Judge 2 (Marcus Demo)": "demo.judge2@blend360.com",
-    "Judge 3 (Elena Demo)": "demo.judge3@blend360.com",
-    "Judge 4 (Daniel Demo)": "demo.judge4@blend360.com",
-}
+def _demo_identities() -> dict:
+    """Admin entry plus one entry per demo judge, read from docs/demo_data.json."""
+    identities = {"Admin dashboard (full access)": ADMIN_JUDGE_EMAIL}
+    try:
+        judges = json.loads(DEMO_DATA_PATH.read_text(encoding="utf-8")).get("judges", [])
+    except Exception:
+        judges = []
+    for index, judge in enumerate(judges, 1):
+        identities[f"Judge {index} ({judge['name']})"] = judge["judge_email"].lower()
+    return identities
+
+
+DEMO_IDENTITIES = _demo_identities()
 
 
 def render_demo_entry() -> None:
