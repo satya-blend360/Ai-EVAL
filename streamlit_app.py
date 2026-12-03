@@ -18,7 +18,8 @@ import streamlit.components.v1 as components
 from dotenv import load_dotenv
 from pathlib import Path
 from datetime import datetime
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Literal
+from pydantic import BaseModel, Field
 
 # Setup pathing
 import sys
@@ -2595,87 +2596,319 @@ def render_submission_json(submission_json: str) -> None:
     )
 
 
+ASK_SYSTEM = (
+    "You answer questions about one PIH hackathon submission. Use only the grading context provided. "
+    "Cite question numbers such as Q7. If the submission does not contain the answer, say so plainly. "
+    "Keep the answer under 120 words."
+)
+LIVE_EVAL_SYSTEM = (
+    "You are a senior evaluator for the PIH hackathon. Grade the submission against the source answers. "
+    "A claim is 'Supported' only if the submitted answer matches the source answer in meaning. "
+    "Use 'Partially supported' when the answer is incomplete or paraphrases figures without the specifics, "
+    "and 'Not in source' when it is missing or cannot be traced to the source. "
+    "Give each judging criterion a mark from 1 to 4 with a one-sentence rationale that cites question numbers. "
+    "Criteria: accuracy, completeness, presentation, business_impact, technical_quality. "
+    "Scores in the criteria list are 0 to 100."
+)
+MARK_LABELS = {
+    "accuracy": "Accuracy",
+    "completeness": "Completeness",
+    "presentation": "Presentation",
+    "business_impact": "Business impact",
+    "technical_quality": "Technical quality",
+}
+
+
+class LiveCriterion(BaseModel):
+    name: str
+    score: int = Field(ge=0, le=100)
+    note: str
+
+
+class LiveClaim(BaseModel):
+    q: int
+    verdict: Literal["Supported", "Partially supported", "Not in source"]
+    submitted: str
+    evidence: str
+
+
+class LiveMark(BaseModel):
+    criterion: Literal["accuracy", "completeness", "presentation", "business_impact", "technical_quality"]
+    score: int = Field(ge=1, le=4)
+    rationale: str
+
+
+class LiveEvaluation(BaseModel):
+    criteria: List[LiveCriterion]
+    claims: List[LiveClaim]
+    suggested_marks: List[LiveMark]
+    suggested_comment: str
+
+
+class LiveCohortBrief(BaseModel):
+    headline: str
+    top_teams: List[str]
+    at_risk_teams: List[str]
+    patterns: List[str]
+    next_actions: List[str]
+
+
+def live_ai_enabled() -> bool:
+    """True when a real Anthropic key is configured and the app is in demo (no-backend) mode."""
+    return (not db_configured()) and bool(get_secret("ANTHROPIC_API_KEY").strip())
+
+
+def _chat_model(max_tokens: int):
+    from langchain_anthropic import ChatAnthropic
+
+    return ChatAnthropic(
+        model=get_secret("ANTHROPIC_MODEL") or "claude-sonnet-5-5",
+        anthropic_api_key=get_secret("ANTHROPIC_API_KEY"),
+        max_tokens=max_tokens,
+    )
+
+
+def claude_text(system: str, user: str, max_tokens: int = 600) -> str:
+    content = _chat_model(max_tokens).invoke([("system", system), ("user", user)]).content
+    if isinstance(content, list):
+        return "".join(part.get("text", "") if isinstance(part, dict) else str(part) for part in content).strip()
+    return str(content).strip()
+
+
+def build_grading_context(submission_json: str) -> str:
+    key = load_correct_answer_key(detect_question_count(submission_json))
+    submitted = extract_submitted_answers(submission_json)
+    lines = []
+    for item in key:
+        q = item["question_number"]
+        lines.append(
+            f"Q{q}: {item.get('question', '')}\n"
+            f"  Submitted: {submitted.get(q, '(missing)')}\n"
+            f"  Source answer: {item.get('answer', '')}"
+        )
+    return "\n".join(lines)
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def live_evaluation(submission_json: str) -> Dict[str, Any]:
+    """Live Claude grading of one submission (cached per submission content)."""
+    model = _chat_model(4000).with_structured_output(LiveEvaluation, method="json_schema")
+    result = model.invoke([
+        ("system", LIVE_EVAL_SYSTEM),
+        ("user", "Grading context:\n" + build_grading_context(submission_json)),
+    ])
+    return result.model_dump()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def live_cohort_brief(table_text: str) -> Dict[str, Any]:
+    model = _chat_model(2000).with_structured_output(LiveCohortBrief, method="json_schema")
+    result = model.invoke([
+        (
+            "system",
+            "You are the programme lead briefing the PIH hackathon admin. Use only the data provided. "
+            "Name teams and quote their numbers. Keep each list item to one sentence.",
+        ),
+        ("user", table_text),
+    ])
+    return result.model_dump()
+
+
+def precomputed_cohort_brief(subs: pd.DataFrame) -> Dict[str, Any]:
+    ranked = subs.sort_values("ai_score", ascending=False)
+    flagged = 0
+    for raw in subs.get("ai_eval_json", pd.Series(dtype=str)).dropna():
+        try:
+            flagged += sum(1 for c in json.loads(raw).get("claims", []) if c.get("verdict") == "Not in source")
+        except Exception:
+            pass
+    return {
+        "headline": f"{len(subs)} teams reviewed. Strongest evidence from the top three; most gaps sit in the bottom three.",
+        "top_teams": [f"{r.project_name} (AI {r.ai_score})" for r in ranked.head(3).itertuples()],
+        "at_risk_teams": [f"{r.project_name} (AI {r.ai_score})" for r in ranked.tail(3).itertuples()],
+        "patterns": [
+            f"{flagged} answers across the cohort could not be traced to the source pack.",
+            "Teams with the highest correctness scores also have the strongest business framing.",
+        ],
+        "next_actions": [
+            "Ask the lowest-scoring teams to cite the source for each figure they quote.",
+            "Re-check numeric claims on the two teams with the most unsupported answers before final marks.",
+        ],
+    }
+
+
+def _normalise_marks(raw: Any) -> List[Dict[str, Any]]:
+    if isinstance(raw, dict):
+        return [{"Criterion": MARK_LABELS.get(k, k), "Suggested (1-4)": v, "Rationale": ""} for k, v in raw.items()]
+    return [
+        {
+            "Criterion": MARK_LABELS.get(m.get("criterion"), m.get("criterion")),
+            "Suggested (1-4)": m.get("score"),
+            "Rationale": m.get("rationale", ""),
+        }
+        for m in raw or []
+    ]
+
+
+def render_ai_ask(submission_json: str, context: str, sid: str) -> None:
+    st.markdown("**Ask the AI about this team**")
+    if not live_ai_enabled():
+        st.caption("Live questions need ANTHROPIC_API_KEY. Add it to .env (or Streamlit secrets) to turn this on.")
+        return
+    history_key = f"ai_chat_{context}_{sid}"
+    history = st.session_state.setdefault(history_key, [])
+    question = st.text_input(
+        "Your question",
+        key=f"ai_q_{context}_{sid}",
+        placeholder="e.g. Which answers depend on numbers that are not in the source pack?",
+    )
+    if st.button("Ask", key=f"ai_ask_{context}_{sid}") and question.strip():
+        try:
+            answer = claude_text(
+                ASK_SYSTEM,
+                "Grading context:\n" + build_grading_context(submission_json) + "\n\nQuestion: " + question.strip(),
+            )
+            history.append((question.strip(), answer))
+        except Exception as exc:
+            st.error(f"Live AI call failed: {exc}")
+    for q, a in history[-5:]:
+        st.markdown(f"**You:** {q}")
+        st.markdown(f"**AI:** {a}")
+
+
 def render_ai_showcase(row: Any, context: str) -> None:
-    """Demo only: a staged AI evaluation run with a pre-computed result."""
+    """AI evaluation panel: live Claude grading when a key is set, pre-computed replay otherwise."""
     if db_configured():
         return
     raw = row.get("ai_eval_json") if hasattr(row, "get") else None
     if not raw:
         return
     try:
-        result = json.loads(raw)
+        precomputed = json.loads(raw)
     except Exception:
         return
 
     sid = str(row.get("submission_id") or "")
-    done_key = f"ai_showcase_done_{context}_{sid}"
+    submission_json = row.get("submission_json") or ""
+    result_key = f"ai_result_{context}_{sid}"
+    live = live_ai_enabled()
+
     st.markdown('<div class="section-header">AI Evaluation</div>', unsafe_allow_html=True)
-    st.caption("Demo: the run below replays a pre-computed result. No live model is called.")
+    if live:
+        st.caption("Live: Claude grades this submission against the source pack.")
+    else:
+        st.caption("Demo: replays a pre-computed result. Add ANTHROPIC_API_KEY for a live run.")
+
     if st.button("✨ Run AI evaluation", key=f"ai_showcase_run_{context}_{sid}", type="primary", use_container_width=True):
         steps = [
             "Reading the submitted answers",
             "Matching each answer against the source pack",
-            "Grading meaning with Claude Sonnet",
+            "Grading meaning with Claude" if live else "Grading meaning",
             "Checking claims for unsupported statements",
             "Drafting rubric marks and judge notes",
         ]
+        result = precomputed
         with st.status("Running AI evaluation…", expanded=True) as status:
             for step in steps:
                 st.write(f"✓ {step}")
-                time.sleep(0.6)
-            status.update(label="AI evaluation complete", state="complete", expanded=False)
-        st.session_state[done_key] = True
+                time.sleep(0.4 if live else 0.6)
+            if live:
+                try:
+                    result = live_evaluation(submission_json)
+                    status.update(label="AI evaluation complete (live)", state="complete", expanded=False)
+                except Exception as exc:
+                    st.error(f"Live AI call failed, showing the pre-computed result instead. Details: {exc}")
+                    status.update(label="Showing pre-computed result", state="error", expanded=True)
+            else:
+                status.update(label="AI evaluation complete", state="complete", expanded=False)
+        st.session_state[result_key] = result
 
-    if not st.session_state.get(done_key):
-        return
+    result = st.session_state.get(result_key)
+    if result:
+        st.markdown("**Scorecard**")
+        for item in result.get("criteria", []):
+            score = int(item.get("score", 0))
+            st.caption(f"{item.get('name')} · {score}/100")
+            st.progress(max(0, min(100, score)) / 100)
 
-    st.markdown("**Scorecard**")
-    for item in result.get("criteria", []):
-        score = int(item.get("score", 0))
-        st.caption(f"{item.get('name')} · {score}/100")
-        st.progress(max(0, min(100, score)) / 100)
-
-    claims = result.get("claims", [])
-    verdict_label = {
-        "Supported": "✅ Supported",
-        "Partially supported": "🟡 Partially supported",
-        "Not in source": "❌ Not in source",
-    }
-    if claims:
-        st.markdown("**Claim check**")
-        st.dataframe(
-            pd.DataFrame(
-                [
-                    {
-                        "Q#": c.get("q"),
-                        "Verdict": verdict_label.get(c.get("verdict"), c.get("verdict")),
-                        "Submitted answer": c.get("submitted"),
-                        "Source evidence": c.get("evidence"),
-                    }
-                    for c in claims
-                ]
-            ),
-            use_container_width=True,
-            hide_index=True,
-        )
-
-    marks = result.get("suggested_marks", {})
-    if marks:
-        st.markdown("**Suggested marks (for the judge to confirm)**")
-        labels = {
-            "accuracy": "Accuracy",
-            "completeness": "Completeness",
-            "presentation": "Presentation",
-            "business_impact": "Business impact",
-            "technical_quality": "Technical quality",
+        claims = result.get("claims", [])
+        verdict_label = {
+            "Supported": "✅ Supported",
+            "Partially supported": "🟡 Partially supported",
+            "Not in source": "❌ Not in source",
         }
-        st.dataframe(
-            pd.DataFrame([{"Criterion": labels.get(k, k), "Suggested (1-4)": v} for k, v in marks.items()]),
-            use_container_width=True,
-            hide_index=True,
+        if claims:
+            st.markdown("**Claim check**")
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Q#": c.get("q"),
+                            "Verdict": verdict_label.get(c.get("verdict"), c.get("verdict")),
+                            "Submitted answer": c.get("submitted"),
+                            "Source evidence": c.get("evidence"),
+                        }
+                        for c in claims
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        marks = _normalise_marks(result.get("suggested_marks"))
+        if marks:
+            st.markdown("**Suggested marks (for the judge to confirm)**")
+            st.dataframe(pd.DataFrame(marks), use_container_width=True, hide_index=True)
+        if result.get("suggested_comment"):
+            st.info(f"AI note: {result['suggested_comment']}")
+
+    render_ai_ask(submission_json, context, sid)
+
+
+def render_cohort_ai_brief() -> None:
+    """Admin-level brief across all teams: live Claude when a key is set, pre-computed otherwise."""
+    if db_configured():
+        return
+    subs = load_submissions()
+    if subs.empty or "ai_score" not in subs.columns:
+        return
+    st.markdown('<div class="section-header">AI Cohort Brief</div>', unsafe_allow_html=True)
+    if live_ai_enabled():
+        table = "\n".join(
+            f"- {r.get('project_name')} | AI score {r.get('ai_score')} | correctness {r.get('correctness_score')} "
+            f"| judge average {r.get('avg_judge_score')} | AI note: {r.get('ai_summary')}"
+            for _, r in subs.iterrows()
         )
-    if result.get("suggested_comment"):
-        st.info(f"AI note: {result['suggested_comment']}")
+        if st.button("✨ Generate live cohort brief", key="cohort_live_btn", type="primary"):
+            try:
+                st.session_state["cohort_brief"] = live_cohort_brief(table)
+            except Exception as exc:
+                st.error(f"Live brief failed: {exc}")
+        brief = st.session_state.get("cohort_brief")
+        if not brief:
+            st.caption("Claude reads all teams at once and writes the admin brief.")
+            return
+        st.caption("Live: written by Claude from all teams.")
+    else:
+        brief = precomputed_cohort_brief(subs)
+        st.caption("Pre-computed brief. Add ANTHROPIC_API_KEY to generate a live one.")
+
+    st.markdown(f"**{brief.get('headline', '')}**")
+    col1, col2 = st.columns(2)
+    with col1:
+        st.markdown("**Strongest teams**")
+        for item in brief.get("top_teams", []):
+            st.markdown(f"- {item}")
+        st.markdown("**Patterns**")
+        for item in brief.get("patterns", []):
+            st.markdown(f"- {item}")
+    with col2:
+        st.markdown("**Teams needing attention**")
+        for item in brief.get("at_risk_teams", []):
+            st.markdown(f"- {item}")
+        st.markdown("**Next actions**")
+        for item in brief.get("next_actions", []):
+            st.markdown(f"- {item}")
 
 
 def render_correctness_assessment(
@@ -4387,5 +4620,6 @@ if portal_view == "Admin Dashboard":
 
 if portal_view == "AI Evaluation Dashboard":
     render_submission_quality_dashboard(judge_email)
+    render_cohort_ai_brief()
     st.stop()
 
