@@ -3471,13 +3471,8 @@ def format_optional_number(value: Any, suffix: str = "", decimals: int = 1) -> s
 
 
 def render_llm_fallback_status_sidebar() -> None:
-    openai_key_set = bool(get_secret("OPENAI_API_KEY").strip())
-    anthropic_key_set = bool(get_secret("ANTHROPIC_API_KEY").strip())
-    st.sidebar.caption(
-        "LLM fallback: OpenAI first, Anthropic second. "
-        f"OpenAI key: {'present' if openai_key_set else 'missing'}; "
-        f"Anthropic key: {'present' if anthropic_key_set else 'missing'}."
-    )
+    # Hidden in the demo: the key status is not shown to viewers.
+    return
 
 
 def render_admin_dashboard(judge_email: str) -> None:
